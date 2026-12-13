@@ -1,4 +1,4 @@
-; HOME.COM 0.4 - Zapple-II / CP/M 2.2, Soroc 80x24
+; HOME.COM 0.5 - Zapple-II / CP/M 2.2, Soroc 80x24
 ; MQTT 3.1.1, QoS 0, clean session, plain TCP, keepalive disabled.
 ; Build by concatenating this file and dnslib.asm (no END directive).
 ; HOME.CFG: four ASCII lines: hostname, port, username, password.
@@ -9,8 +9,16 @@
 ; HOME.HID: persistent hidden entity keys (one 128-byte record per key).
 ; Statestream base_topic=house; attributes enabled. No image subscription.
 BDOS    EQU 0005H
-MAXENT  EQU 232
-MAXMON  EQU 184       ; reserve at least 48 records for controls
+MAXENT  EQU 154
+MAXMON  EQU 106       ; reserve 48 records for light/switch/Nest/lock
+MAXREAD EQU 82        ; reserve another 24 for select/number
+RECSIZE EQU 192
+KEYSIZE EQU 95        ; 94 characters plus NUL
+NAMEOFF EQU 96
+STATEOF EQU 160
+CUROFF  EQU 176
+TARGOFF EQU 184
+TABSIZ  EQU 29568     ; 154 * 192
 NROWS   EQU 18
 MAXRULE EQU 24        ; combined include/exclude rules, 64 bytes each
 DENMAX  EQU 2048      ; packed keys rejected by friendly name only
@@ -22,6 +30,7 @@ START   LD SP,STKTOP
         LD (RXPOS),A
         LD (NENT),A
         LD (NMON),A
+        LD (NREAD),A
         LD (NVIEW),A
         LD (SEL),A
         LD (TOPROW),A
@@ -37,7 +46,7 @@ START   LD SP,STKTOP
         LD (DENEND),HL
         LD HL,TABLE
         LD DE,TABLE+1
-        LD BC,29695
+        LD BC,TABSIZ-1
         LD (HL),0
         LDIR
         LD HL,SCRCACHE
@@ -195,7 +204,7 @@ INPUB   CALL BODYGET
         CALL BODYGET
         OR A
         JP Z,DRAIN
-        CP 120
+        CP 160
         JP NC,DRAIN
         LD (LEFT),A
         LD HL,TOPBUF
@@ -255,32 +264,32 @@ PARSETOP LD HL,TOPBUF
         OR A
         JP NZ,KEYLONG
         LD A,L
-        CP 63
+        CP KEYSIZE
         JP NC,KEYLONG
         POP HL
         INC HL
         LD (ATTR),HL
         LD DE,ASTATE
         CALL STREQ
-        LD A,96
+        LD A,STATEOF
         LD B,16
         JP Z,FIELDOK
         LD HL,(ATTR)
         LD DE,ANAME
         CALL STREQ
-        LD A,64
-        LD B,32
+        LD A,NAMEOFF
+        LD B,64
         JP Z,FIELDOK
         LD HL,(ATTR)
         LD DE,ACURR
         CALL STREQ
-        LD A,112
+        LD A,CUROFF
         LD B,8
         JP Z,FIELDOK
         LD HL,(ATTR)
         LD DE,ABRIGHT
         CALL STREQ
-        LD A,112
+        LD A,CUROFF
         LD B,8
         JP Z,FIELDOK
         LD HL,(ATTR)
@@ -296,10 +305,10 @@ PARSETOP LD HL,TOPBUF
         LD HL,(KEYPTR)
         LD DE,WEPREF
         CALL PREFIX
-        LD A,112
+        LD A,CUROFF
         LD B,8
         JP Z,FIELDOK
-        LD A,120
+        LD A,TARGOFF
 FIELDOK LD (FIELD),A
         LD A,B
         LD (FLEN),A
@@ -308,7 +317,7 @@ FIELDOK LD (FIELD),A
         CALL DENYLOOK
         JP Z,MAIN
         LD A,(FIELD)
-        CP 64
+        CP NAMEOFF
         JP NZ,ADMIT
         CALL RULENAME
         JP NC,ADMIT
@@ -344,7 +353,7 @@ FIELDST LD HL,(REC)
         EX DE,HL
         LD HL,VALBUF
         LD A,(FIELD)
-        CP 64
+        CP NAMEOFF
         JP NZ,FILLC
         LD A,(HL)
         CP 34
@@ -360,7 +369,7 @@ FILLP   LD A,(HL)
         JP Z,FILLZ
         LD C,A
         LD A,(FIELD)
-        CP 64
+        CP NAMEOFF
         LD A,C
         JP NZ,FILLCH
         CP 34
@@ -455,7 +464,7 @@ SLASH   LD A,(HL)
         JP SLASH
 NOSLASH SCF
         RET
-; Record layout (128 bytes): flags, key[63], name[32], state[16],
+; Record layout (192 bytes): flags, key[95], name[64], state[16],
 ; current temp/brightness[8], target temp[8]. Flags: 0 seen, 1 hidden, 2 dimmable.
 ; FINDREC uses KEYPTR, returns HL record, carry if table full.
 FINDREC CALL LOOKREC
@@ -487,11 +496,23 @@ NEWREC  CP MAXENT
         JP NC,TABFULL
         PUSH HL             ; NENT pointer
         LD HL,(KEYPTR)
-        CALL KINDKEY        ; priority for switch/light/Nest
+        CALL KINDKEY        ; priority for original controls
         POP HL
         OR A
-        JP NZ,ALLOC
+        JP Z,READALOC
+        CP 4               ; select/number share secondary quota
+        JP C,ALLOC
+        JP MONALLOC
+READALOC LD A,(NREAD)
+        CP MAXREAD
+        JP NC,MONFULL
         LD A,(NMON)
+        CP MAXMON
+        JP NC,MONFULL
+        LD A,(NREAD)
+        INC A
+        LD (NREAD),A
+MONALLOC LD A,(NMON)
         CP MAXMON
         JP NC,MONFULL
         INC A
@@ -514,8 +535,13 @@ DROPKEY CALL LOOKREC
         PUSH HL
         CALL KIND
         OR A
-        JP NZ,DROPC
-        LD HL,NMON
+        JP Z,DROPREAD
+        CP 4
+        JP C,DROPC
+        JP DROPMON
+DROPREAD LD HL,NREAD
+        DEC (HL)
+DROPMON LD HL,NMON
         DEC (HL)
 DROPC   LD HL,NENT
         DEC (HL)
@@ -528,13 +554,13 @@ DROPC   LD HL,NENT
         SBC HL,DE
         POP HL
         JP Z,DROPCLR
-        LD BC,128
+        LD BC,RECSIZE
         LDIR
 DROPCLR LD HL,(DROPEND)
         LD D,H
         LD E,L
         INC DE
-        LD BC,127
+        LD BC,RECSIZE-1
         LD (HL),0
         LDIR
         LD A,1
@@ -560,13 +586,16 @@ TABEND  SCF
         RET
 RECBASE LD L,A
         LD H,0
+        LD D,H
+        LD E,L
+        ADD HL,HL
+        ADD HL,DE          ; index * 3
         ADD HL,HL
         ADD HL,HL
         ADD HL,HL
         ADD HL,HL
         ADD HL,HL
-        ADD HL,HL
-        ADD HL,HL
+        ADD HL,HL          ; index * 192
         LD DE,TABLE
         ADD HL,DE
         RET
@@ -577,7 +606,7 @@ COPYZ   LD A,(HL)
         INC HL
         INC DE
         JP COPYZ
-; Return A=1 for light/switch, 2 for configured Nest, 3 for locks, 0 read-only.
+; A=1 light/switch, 2 Nest, 3 lock, 4 select, 5 number, 0 read-only.
 KIND    PUSH HL
         INC HL
         CALL KINDKEY
@@ -600,6 +629,16 @@ KINDKEY PUSH HL
         POP HL
         JP Z,KLOCK
         PUSH HL
+        LD DE,SELPREF
+        CALL PREFIX
+        POP HL
+        JP Z,KSELECT
+        PUSH HL
+        LD DE,NUMPREF
+        CALL PREFIX
+        POP HL
+        JP Z,KNUMBER
+        PUSH HL
         LD DE,NESTKEY
         CALL STREQ
         POP HL
@@ -610,6 +649,10 @@ KINDKEY PUSH HL
 KLIGHT  LD A,1
         RET
 KLOCK   LD A,3
+        RET
+KSELECT LD A,4
+        RET
+KNUMBER LD A,5
         RET
 ; Build visible-index list; hidden entries loaded before discovery are
 ; not displayed until seen. Ordering is first seen / stored order.
@@ -760,7 +803,7 @@ NOMARK  LD A,B
         JP Z,ROWNAME
         LD A,'x'
         LD (ROWBUF+1),A
-ROWNAME LD DE,64
+ROWNAME LD DE,NAMEOFF
         ADD HL,DE
         LD A,(HL)
         OR A
@@ -769,21 +812,22 @@ ROWNAME LD DE,64
         INC HL
 NAMEOK  LD DE,ROWBUF+3
         LD B,32
-        CALL ROWCOPY
+        LD C,16
+        CALL ROWABBR
         LD HL,(REC)
-        LD DE,96
+        LD DE,STATEOF
         ADD HL,DE
         LD DE,ROWBUF+36
         LD B,15
         CALL ROWCOPY
         LD HL,(REC)
-        LD DE,112
+        LD DE,CUROFF
         ADD HL,DE
         LD DE,ROWBUF+53
         LD B,7
         CALL ROWCOPY
         LD HL,(REC)
-        LD DE,120
+        LD DE,TARGOFF
         ADD HL,DE
         LD DE,ROWBUF+62
         LD B,7
@@ -793,6 +837,12 @@ NAMEOK  LD DE,ROWBUF+3
         OR A
         JP Z,DRAWOUT
         LD DE,ROWBUF+71
+        CP 5
+        LD HL,NUMMARK
+        JP Z,MARKEY
+        CP 4
+        LD HL,SELMARK
+        JP Z,MARKEY
         CP 3
         LD HL,LKMARK
         JP Z,MARKEY
@@ -819,8 +869,9 @@ DRAWOUT CALL DRAWROW
         JP C,NODETAIL
         INC HL
         LD DE,ROWBUF+4
-        LD B,63
-        CALL ROWCOPY
+        LD B,75
+        LD C,24
+        CALL ROWABBR
 NODETAIL LD HL,KEYLBL
         LD DE,ROWBUF
         LD B,4
@@ -832,7 +883,8 @@ NODETAIL LD HL,KEYLBL
         LD HL,(STATUS)
         LD DE,ROWBUF
         LD B,60
-        CALL ROWCOPY
+        LD C,12
+        CALL ROWABBR
         LD A,(FULLFLG)
         OR A
         JP Z,NOTFULL
@@ -860,6 +912,50 @@ BLANKROW LD HL,ROWBUF
         LD A,'$'
         LD (DE),A
         RET
+; Copy B columns. For longer strings keep C leading characters,
+; three dots and the remaining trailing characters. ASCII strings only.
+ROWABBR PUSH HL
+        PUSH BC
+        XOR A
+RABLEN  CP (HL)             ; A remains zero, scan to terminator
+        JP Z,RABEND
+        INC HL
+        DJNZ RABLEN
+        CP (HL)
+        JP Z,RABEND         ; exactly fits
+        ; HL is at width, scan to NUL, then compute suffix pointer.
+RABTAIL INC HL
+        CP (HL)
+        JP NZ,RABTAIL
+        POP BC
+        LD A,B
+        SUB C
+        SUB 3
+        LD (ABTAIL),A
+        PUSH DE
+        LD E,A
+        LD D,0
+        OR A
+        SBC HL,DE
+        POP DE
+        LD (ABPTR),HL
+        POP HL
+        LD B,C
+        CALL ROWCOPY
+        LD A,'.'
+        LD (DE),A
+        INC DE
+        LD (DE),A
+        INC DE
+        LD (DE),A
+        INC DE
+        LD HL,(ABPTR)
+        LD A,(ABTAIL)
+        LD B,A
+        JP ROWCOPY
+RABEND  POP BC
+        POP HL
+        JP ROWCOPY
 ROWCOPY LD A,(HL)
         OR A
         RET Z
@@ -1072,7 +1168,7 @@ TOGGLE  CALL SELECT
         CP 1
         JP NZ,READONLY
         LD HL,(REC)
-        LD DE,96
+        LD DE,STATEOF
         ADD HL,DE
         PUSH HL
         LD DE,ONSTR
@@ -1098,13 +1194,34 @@ TEMPCMD LD (STEP),A
         CALL KIND
         CP 2
         JP Z,NESTCMD
+        CP 4
+        JP Z,SELCMD
+        CP 5
+        JP Z,NUMCMD
         CP 1
         JP NZ,READONLY
         BIT 2,(HL)
         JP Z,READONLY
         JP DIMCMD
+; Let HA handle the option list and numeric step/range.
+; Payload is next/previous or increase/decrease (non-retained).
+SELCMD  LD DE,NEXTSTR
+        LD A,(STEP)
+        CP 1
+        JP Z,ADJSEND
+        LD DE,PREVSTR
+        JP ADJSEND
+NUMCMD  LD DE,INCSTR
+        LD A,(STEP)
+        CP 1
+        JP Z,ADJSEND
+        LD DE,DECSTR
+ADJSEND LD (PAYPTR),DE
+        LD HL,SETSUF
+        LD (SUFFIX),HL
+        JP COMMAND
 NESTCMD LD HL,(REC)
-        LD DE,120
+        LD DE,TARGOFF
         ADD HL,DE
         LD A,(HL)
         SUB '0'
@@ -1142,7 +1259,7 @@ TEMPNUM LD A,(STEP)
         JP COMMAND
 ; Dimming uses HA native brightness 1..255, 26 units per step.
 ; SPACE remains the on/off control. Off + starts at about 10 percent.
-DIMCMD  LD DE,96
+DIMCMD  LD DE,STATEOF
         ADD HL,DE
         LD DE,OFFSTR
         CALL STREQ
@@ -1153,13 +1270,13 @@ DIMCMD  LD DE,96
         LD A,26
         JP DIMSEND
 DIMON   LD HL,(REC)
-        LD DE,96
+        LD DE,STATEOF
         ADD HL,DE
         LD DE,ONSTR
         CALL STREQ
         JP NZ,READONLY
         LD HL,(REC)
-        LD DE,112
+        LD DE,CUROFF
         ADD HL,DE
         CALL BYTEVAL
         JP C,READONLY
@@ -1257,7 +1374,7 @@ LOCKKEY CALL SELECT
         CALL KIND
         CP 3
         JP NZ,READONLY
-        LD DE,96
+        LD DE,STATEOF
         ADD HL,DE
         LD DE,UNLSTR
         CALL STREQ
@@ -1269,7 +1386,7 @@ UNLKKEY CALL SELECT
         CALL KIND
         CP 3
         JP NZ,READONLY
-        LD DE,96
+        LD DE,STATEOF
         ADD HL,DE
         LD DE,LKDSTR
         CALL STREQ
@@ -1637,8 +1754,8 @@ DLNONE  LD A,1
         OR A
         RET
 DENYADD LD HL,(DENEND)
-        ; Reserve worst-case 63 bytes, avoiding any overflow.
-        LD DE,63
+        ; Reserve worst-case key bytes, avoiding any overflow.
+        LD DE,KEYSIZE
         ADD HL,DE
         LD DE,DENBUF+DENMAX
         OR A
@@ -1731,7 +1848,7 @@ HIDKEY  LD HL,FILEBUF
         LD A,(HL)
         OR A
         JP Z,HKERR
-        LD B,63
+        LD B,KEYSIZE
 HKCHK   LD A,(HL)
         OR A
         JP Z,HKGOOD
@@ -2403,6 +2520,10 @@ SPREF   DEFM 'switch/'
         DEFB 0
 LKPREF  DEFM 'lock/'
         DEFB 0
+SELPREF DEFM 'select/'
+        DEFB 0
+NUMPREF DEFM 'number/'
+        DEFB 0
 WEPREF  DEFM 'weather/'
         DEFB 0
 NESTKEY DEFM 'climate/nest_thermostat'
@@ -2433,6 +2554,18 @@ DIMMARK DEFM 'DIM +/-'
         DEFB 0
 LKMARK  DEFM 'LOCK'
         DEFB 0
+SELMARK DEFM 'SEL +/-'
+        DEFB 0
+NUMMARK DEFM 'NUM +/-'
+        DEFB 0
+NEXTSTR DEFM 'next'
+        DEFB 0
+PREVSTR DEFM 'previous'
+        DEFB 0
+INCSTR  DEFM 'increase'
+        DEFB 0
+DECSTR  DEFM 'decrease'
+        DEFB 0
 KEYLBL  DEFM 'ID: '
         DEFB 0
 CFGNAME DEFM 'HOME    CFG'
@@ -2441,17 +2574,17 @@ TMPNAME DEFM 'HOME    TMP'
 CLRTXT  DEFB 27,'*','$'
 INVST   DEFB 27,')','$'
 INVEN   DEFB 27,'(','$'
-BANNER  DEFM 'HOME 0.4 - Zapple-II'
+BANNER  DEFM 'HOME 0.5 - Zapple-II'
         DEFB 13,10,'$'
 RESMSG  DEFM 'Resolving broker...'
         DEFB 13,10,'$'
-TITLE   DEFM ' HOME 0.4 | MQTT HOUSE MONITOR | $'
+TITLE   DEFM ' HOME 0.5 | MQTT HOUSE MONITOR | $'
 ALLTXT  DEFM 'ALL ENTITIES  | $'
 CTLTXT  DEFM 'CONTROLS ONLY | $'
 HNOTXT  DEFM 'HIDDEN OFF                    $'
 HYES    DEFM 'HIDDEN ON                     $'
 COLS    DEFM '   Device                           State            Now/Lvl  Target   Action  $'
-HELP1   DEFM ' J/K move  U/D page  SPACE toggle  +/- temp/dim  L lock  O unlock  F controls$'
+HELP1   DEFM ' J/K move U/D page SPACE toggle +/- adjust L lock O unlock F controls$'
 HELP2   DEFM ' H hide/unhide  A show hidden  S save  Q quit/save  X quit  ESC abort wait$'
 WAITMSG DEFM 'Subscribing and discovering...'
         DEFB 0
@@ -2473,7 +2606,7 @@ RNGMSG  DEFM 'Nest setpoint must be between 15 and 26 C.'
         DEFB 0
 MONTXT  DEFM 'MONITOR LIMIT'
         DEFB 0
-FULLTXT DEFM '232 TOTAL LIMIT'
+FULLTXT DEFM '154 TOTAL LIMIT'
         DEFB 0
 CFGMSG  DEFM 'HOME.CFG invalid or missing. First four lines: host, port, user, password.'
         DEFB 13,10,'$'
@@ -2539,6 +2672,7 @@ DENBUF  DEFS DENMAX
 SVIDX   DEFB 0
 NENT    DEFB 0
 NMON    DEFB 0
+NREAD   DEFB 0
 NVIEW   DEFB 0
 SCAN    DEFB 0
 SEL     DEFB 0
@@ -2567,12 +2701,14 @@ SUFFIX  DEFW 0
 PAYPTR  DEFW 0
 TEMPTXT DEFS 4
 CMDTRACE DEFM 'Sent '
-        DEFS 95
-TOPBUF  DEFS 120
+        DEFS 155
+ABPTR   DEFW 0
+ABTAIL  DEFB 0
+TOPBUF  DEFS 160
 VALBUF  DEFS 64
 ROWBUF  DEFS 80
 SCRCACHE DEFS 1920
 VIEWIDX DEFS MAXENT
-TABLE   DEFS 29696
+TABLE   DEFS TABSIZ
         DEFS 512
 STKTOP
