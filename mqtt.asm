@@ -1,9 +1,10 @@
-; MQTT.COM v0.1 - Zapple-II / CP/M 2.2
+; MQTT.COM v0.2 - Zapple-II / CP/M 2.2
 ; MQTT 3.1.1, QoS 0, clean session, plaintext TCP, interactive SUB/PUB.
-; Numeric IPv4 only. Broker-assigned client ID. Keepalive zero.
+; IPv4 or DNS; optional CCP host/port/mode; broker-assigned ID. Keepalive zero.
+; Build with Makefile: appends existing dnslib.asm to this source.
 ; Uses resident BDOS F9/FA/FB/FC; no direct hardware access/reset.
 ; Udo Munk Z80ASM dialect, labels <= 8 characters.
-; First-pass implementation; not yet tested on hardware.
+; v0.2 based on working v0.1; new features not yet tested on hardware.
 BDOS    EQU 0005H
         ORG 0100H
 START   LD SP,STKTOP
@@ -12,39 +13,61 @@ START   LD SP,STKTOP
         LD (RXLEFT),A
         LD (RXPOS),A
         LD (HIDE),A
+        LD (RETOPT),A           ; N: suppress retained; R: publish retained
         LD DE,BANNER
         CALL PRINT
+        CALL GETARGS
+        LD HL,(ARGHOST)
+        LD A,H
+        OR L
+        JP NZ,HOSTOK
         LD DE,ASKIP
         CALL ASK
         LD HL,LINE
+HOSTOK  LD A,(HL)
+        OR A
+        JP Z,BADARG
+        LD (HOSTPTR),HL
         LD IX,IPADDR
         LD B,4
 IPLOOP  PUSH BC
-        CALL GETNUM
+        CALL OCTET
         POP BC
-        LD A,D
-        OR A
-        JP NZ,BADARG
-        LD (IX+0),E
+        JP C,HOSTDNS
+        LD (IX+0),A
         INC IX
         DEC B
         JP Z,IPEND
         LD A,(HL)
         CP '.'
-        JP NZ,BADARG
+        JP NZ,HOSTDNS
         INC HL
         JP IPLOOP
 IPEND   LD A,(HL)
         OR A
-        JP NZ,BADARG
+        JP Z,HOSTEND
+HOSTDNS LD DE,RESMSG
+        CALL PRINT
+        CALL DNSINIT
+        LD HL,(HOSTPTR)
+        CALL DNRSLV
+        JP C,DNSERR
+        EX DE,HL
+        LD DE,IPADDR
+        LD BC,4
+        LDIR
+HOSTEND LD HL,(ARGPORT)
+        LD A,H
+        OR L
+        JP NZ,PORTPAR
         LD DE,ASKPORT
         CALL ASK
         LD DE,1884
-        LD A,(LINE)
+        LD HL,LINE
+        LD A,(HL)
         OR A
         JP Z,PORTOK
-        LD HL,LINE
-        CALL GETNUM
+PORTPAR CALL GETNUM
         LD A,(HL)
         OR A
         JP NZ,BADARG
@@ -52,14 +75,39 @@ PORTOK  LD A,D
         OR E
         JP Z,BADARG
         LD (PORT),DE
+        LD HL,(ARGMODE)
+        LD A,H
+        OR L
+        JP NZ,MODEPAR
         LD DE,ASKMODE
         CALL ASK
-        LD A,(LINE)
+        LD HL,LINE
+MODEPAR LD A,(HL)
+        OR A
+        JP Z,SUBMODE
         AND 0DFH
+        LD B,A
+        INC HL
+        LD A,(HL)
+        OR A
+        JP NZ,BADARG
+        LD A,B
+        CP 'N'
+        JP Z,NEWONLY
+        CP 'R'
+        JP Z,RETPUB
         CP 'S'
         JP Z,MODEOK
         CP 'P'
         JP NZ,BADARG
+        JP MODEOK
+NEWONLY LD A,1
+        LD (RETOPT),A
+SUBMODE LD A,'S'
+        JP MODEOK
+RETPUB  LD A,1
+        LD (RETOPT),A
+        LD A,'P'
 MODEOK  LD (MODE),A
         ; CONNECT variable header and empty client ID.
         LD HL,CONBODY
@@ -85,9 +133,14 @@ MODEOK  LD (MODE),A
 ANON    CALL NETOPEN
         LD A,10H
         CALL SENDPK
+        CALL WIPETX
         ; CONNACK: 20 02 00 return-code.
         CALL GETHEAD
         CP 20H
+        JP NZ,BADPKT
+        LD HL,(REMHI)
+        LD A,H
+        OR L
         JP NZ,BADPKT
         LD HL,(REMAIN)
         LD DE,2
@@ -144,6 +197,14 @@ SUBLOOP CALL GETHEAD
         JP Z,INPUB
         CP 31H
         JP NZ,BADPKT
+        LD A,(RETOPT)
+        OR A
+        JP Z,INPUB
+        ; Retained PUBLISH: discard whole body without printing it.
+SKIPRET CALL BODYLEN
+        JP Z,SUBLOOP
+        CALL BODYGET
+        JP SKIPRET
 INPUB   CALL BODYGET           ; big-endian topic length
         LD (TOPLEFT+1),A
         CALL BODYGET
@@ -152,6 +213,10 @@ INPUB   CALL BODYGET           ; big-endian topic length
         LD A,H
         OR L
         JP Z,BADPKT
+        LD DE,(REMHI)
+        LD A,D
+        OR E
+        JP NZ,TOPLOOP
         LD DE,(REMAIN)
         OR A
         SBC HL,DE
@@ -171,9 +236,7 @@ PAYLOAD LD A,' '
         ; Display at most 256 payload bytes, drain remainder silently.
         LD HL,256
         LD (DISPLAY),HL
-PAYLOOP LD HL,(REMAIN)
-        LD A,H
-        OR L
+PAYLOOP CALL BODYLEN
         JP Z,MSGEND
         CALL BODYGET
         LD HL,(DISPLAY)
@@ -188,15 +251,17 @@ PAYLOOP LD HL,(REMAIN)
         JP PAYLOOP
 TRUNC   LD DE,ELLIPS
         CALL PRINT
-DRAIN   LD HL,(REMAIN)
-        LD A,H
-        OR L
+DRAIN   CALL BODYLEN
         JP Z,MSGEND
         CALL BODYGET
         JP DRAIN
 MSGEND  CALL NL
         JP SUBLOOP
-SUBACK  LD HL,(REMAIN)
+SUBACK  LD HL,(REMHI)
+        LD A,H
+        OR L
+        JP NZ,BADPKT
+        LD HL,(REMAIN)
         LD DE,3
         OR A
         SBC HL,DE
@@ -214,7 +279,8 @@ SUBACK  LD HL,(REMAIN)
 PUBMODE LD DE,ASKPAY
         CALL ASK
         CALL APPRAW
-        LD A,30H
+        LD A,(RETOPT)
+        OR 30H
         CALL SENDPK
         LD DE,PUBMSG
         CALL PRINT
@@ -263,10 +329,12 @@ HEADOK  LD HL,TXHEAD
         LD HL,TXBODY
         LD BC,(TXLEN)
         JP SENDALL
-; Read header, decode base-128 RL up to 65535. Reject oversized packets
-; cleanly rather than wrap/truncate the length or lose synchronization.
+; Decode MQTT Remaining Length, all four base-128 digits (28 bits).
+; REMHI:REMAIN holds the unsigned count, no whole-packet buffer needed.
 GETHEAD CALL RXBYTE
         LD (RXTYPE),A
+        LD HL,0
+        LD (REMHI),HL
         CALL RXBYTE
         LD B,A
         AND 7FH
@@ -293,21 +361,56 @@ GETHEAD CALL RXBYTE
         BIT 7,B
         JP Z,HDONE
         CALL RXBYTE
-        CP 4                   ; 3rd digit may only be 0..3
-        JP NC,TOOBIG
+        LD B,A
+        AND 03H
         RRCA
-        RRCA
+        RRCA                    ; bits 0..1 become bits 14..15
         LD HL,(REMAIN)
         OR H
         LD H,A
         LD (REMAIN),HL
+        LD A,B
+        AND 7CH
+        RRCA
+        RRCA                    ; bits 2..6 become bits 16..20
+        LD (REMHI),A
+        BIT 7,B
+        JP Z,HDONE
+        CALL RXBYTE
+        BIT 7,A
+        JP NZ,BADPKT            ; no fifth digit permitted
+        LD L,A
+        LD H,0
+        ADD HL,HL
+        ADD HL,HL
+        ADD HL,HL
+        ADD HL,HL
+        ADD HL,HL               ; fourth digit shifted into bits 21..27
+        LD DE,(REMHI)
+        ADD HL,DE
+        LD (REMHI),HL
 HDONE   LD A,(RXTYPE)
         RET
-BODYGET LD HL,(REMAIN)
+; Z iff no body bytes remain. HL and A clobbered.
+BODYLEN LD HL,(REMHI)
         LD A,H
         OR L
+        RET NZ
+        LD HL,(REMAIN)
+        LD A,H
+        OR L
+        RET
+BODYGET CALL BODYLEN
         JP Z,BADPKT
+        LD HL,(REMAIN)
+        LD A,H
+        OR L
+        JP NZ,BDEC
+        LD HL,(REMHI)
         DEC HL
+        LD (REMHI),HL
+        LD HL,0
+BDEC    DEC HL
         LD (REMAIN),HL
         JP RXBYTE
 
@@ -484,6 +587,121 @@ CHECKKEY LD E,0FFH
         JP Z,CLEAN
         RET
 
+; Optional CCP arguments: MQTT [host [port [S|N|P|R]]].
+; Keep username, password, topic and payload interactive (case-sensitive).
+GETARGS LD HL,0
+        LD (ARGHOST),HL
+        LD (ARGPORT),HL
+        LD (ARGMODE),HL
+        LD A,(0080H)
+        OR A
+        RET Z
+        CP 128
+        JP NC,BADARG
+        LD C,A
+        LD B,0
+        LD HL,0081H
+        LD DE,CMDTXT
+        LDIR
+        XOR A
+        LD (DE),A
+        LD HL,CMDTXT
+        CALL SKIPSP
+        LD A,(HL)
+        OR A
+        RET Z
+        CP '?'
+        JP Z,HELP
+        LD (ARGHOST),HL
+        CALL ENDTOK
+        CALL SKIPSP
+        LD A,(HL)
+        OR A
+        RET Z
+        LD (ARGPORT),HL
+        CALL ENDTOK
+        CALL SKIPSP
+        LD A,(HL)
+        OR A
+        RET Z
+        LD (ARGMODE),HL
+        CALL ENDTOK
+        CALL SKIPSP
+        LD A,(HL)
+        OR A
+        RET Z
+        JP BADARG
+SKIPSP  LD A,(HL)
+        CP ' '
+        JP Z,SPNEXT
+        CP 9
+        RET NZ
+SPNEXT  INC HL
+        JP SKIPSP
+ENDTOK  LD A,(HL)
+        OR A
+        RET Z
+        CP ' '
+        JP Z,TOKEND
+        CP 9
+        JP Z,TOKEND
+        INC HL
+        JP ENDTOK
+TOKEND  LD (HL),0
+        INC HL
+        RET
+; Parse an IPv4 octet, preserving IX. Carry set if not numeric/0..255.
+OCTET   LD C,0
+        LD D,0
+OCTLP   LD A,(HL)
+        CP '0'
+        JP C,OCTEND
+        CP '9'+1
+        JP NC,OCTEND
+        SUB '0'
+        LD E,A
+        LD A,C
+        ADD A,A
+        JP C,OCTBAD
+        LD B,A
+        ADD A,A
+        JP C,OCTBAD
+        ADD A,A
+        JP C,OCTBAD
+        ADD A,B
+        JP C,OCTBAD
+        ADD A,E
+        JP C,OCTBAD
+        LD C,A
+        INC D
+        INC HL
+        JP OCTLP
+OCTEND  LD A,D
+        OR A
+        JP Z,OCTBAD
+        LD A,C
+        OR A
+        RET
+OCTBAD  SCF
+        RET
+; Read kernel DNS server (FD, E=6, D=octet index), as NETCAT does.
+DNSINIT LD HL,DNSIP
+        LD D,0
+DNSLOOP PUSH HL
+        PUSH DE
+        LD E,6
+        LD C,0FDH
+        CALL BDOS
+        POP DE
+        POP HL
+        LD (HL),A
+        INC HL
+        INC D
+        LD A,D
+        CP 4
+        JP NZ,DNSLOOP
+        RET
+
 ; Decimal parser, HL -> separator, DE unsigned number, overflow checked.
 GETNUM  LD DE,0
         LD B,0
@@ -618,8 +836,11 @@ BADARG  LD DE,ARGMSG
         JP ERROR
 BADPKT  LD DE,PKTMSG
         JP ERROR
-TOOBIG  LD DE,BIGMSG
+DNSERR  LD DE,DNSMSG
         JP ERROR
+HELP    LD DE,HELPTXT
+        CALL PRINT
+        JP CLEAN
 SUBFAIL LD DE,SUBERR
         JP ERROR
 NOSOCK  LD DE,SOCKMSG
@@ -628,17 +849,7 @@ NETERR  LD DE,NETMSG
 ERROR   CALL NLKEEP
         CALL PRINT
 CLEAN   LD SP,STKTOP
-        XOR A
-        LD HL,TXBODY
-        LD B,0                 ; wipe first 256 bytes incl credentials
-WIPE    LD (HL),A
-        INC HL
-        DJNZ WIPE
-        LD HL,LINE
-        LD B,121
-WIPELN  LD (HL),A
-        INC HL
-        DJNZ WIPELN
+        CALL WIPETX
         LD A,(HELD)
         OR A
         JP Z,EXIT
@@ -649,6 +860,18 @@ WIPELN  LD (HL),A
         CALL BDOS
 EXIT    LD C,0
         JP BDOS
+WIPETX  XOR A
+        LD HL,TXBODY
+        LD B,0                 ; wipe first 256 bytes incl credentials
+WIPE    LD (HL),A
+        INC HL
+        DJNZ WIPE
+        LD HL,LINE
+        LD B,121
+WIPELN  LD (HL),A
+        INC HL
+        DJNZ WIPELN
+        RET
 NLKEEP  PUSH DE
         CALL NL
         POP DE
@@ -657,11 +880,11 @@ NLKEEP  PUSH DE
 CONBODY DEFB 0,4,'M','Q','T','T',4,2,0,0,0,0
 DISCPKT DEFB 0E0H,0
 CRLF    DEFB 13,10,'$'
-BANNER  DEFM 'MQTT 0.1 - Zapple-II'
+BANNER  DEFM 'MQTT 0.2 - Zapple-II'
         DEFB 13,10,'$'
-ASKIP   DEFM 'Broker IPv4: $'
+ASKIP   DEFM 'Broker hostname or IPv4: $'
 ASKPORT DEFM 'Port [1884]: $'
-ASKMODE DEFM 'Subscribe or Publish [S/P]: $'
+ASKMODE DEFM 'Subscribe/New only/Publish/Retain [S/N/P/R, S]: $'
 ASKUSER DEFM 'Username (blank = anonymous): $'
 ASKPASS DEFM 'Password (hidden): $'
 ASKTOP  DEFM 'Topic: $'
@@ -677,7 +900,15 @@ ARGMSG  DEFM 'Invalid input.'
         DEFB 13,10,'$'
 PKTMSG  DEFM 'Unexpected or malformed MQTT packet.'
         DEFB 13,10,'$'
-BIGMSG  DEFM 'Packet exceeds 65535 bytes.'
+DNSMSG  DEFM 'DNS lookup failed. Check resolver or use IPv4.'
+        DEFB 13,10,'$'
+RESMSG  DEFM 'Resolving hostname...'
+        DEFB 13,10,'$'
+HELPTXT DEFM 'MQTT [host [port [S|N|P|R]]]'
+        DEFB 13,10
+        DEFM 'S=subscribe, N=new messages only, P=publish,'
+        DEFB 13,10
+        DEFM 'R=publish retained. Default port 1884.'
         DEFB 13,10,'$'
 SUBERR  DEFM 'Subscription rejected.'
         DEFB 13,10,'$'
@@ -691,6 +922,12 @@ SOCKET  DEFB 0
 IPADDR  DEFS 4
 PORT    DEFW 0
 MODE    DEFB 0
+RETOPT  DEFB 0
+HOSTPTR DEFW 0
+ARGHOST DEFW 0
+ARGPORT DEFW 0
+ARGMODE DEFW 0
+CMDTXT  DEFS 128
 HIDE    DEFB 0
 LINE    DEFS 121
 LINLEN  DEFB 0
@@ -703,6 +940,7 @@ TXLEFT  DEFW 0
 WAITCNT DEFW 0
 RXTYPE  DEFB 0
 REMAIN  DEFW 0
+REMHI   DEFW 0
 TOPLEFT DEFW 0
 DISPLAY DEFW 0
 RXPOS   DEFB 0

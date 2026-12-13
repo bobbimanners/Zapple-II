@@ -39,6 +39,7 @@ NETCAT_SRC  ?= netcat.asm
 NETCAT_RAW  := netcat.bin
 CPM_NETCAT  := cpm-apps/Utils/NETCAT.COM
 MQTT_SRC    ?= mqtt.asm
+MQTT_DNS    ?= dnslib.asm
 MQTT_RAW    := mqtt.bin
 CPM_MQTT    := cpm-apps/Utils/MQTT.COM
 NETPRINT_SRC ?= netprint.asm
@@ -239,11 +240,14 @@ $(CPM_NETCAT): $(NETCAT_SRC)
 	@rm -f "$(NETCAT_RAW)"
 
 # MQTT lives with the CP/M utilities on drive B.
-$(CPM_MQTT): $(MQTT_SRC)
+$(CPM_MQTT): $(MQTT_SRC) $(MQTT_DNS)
 	@echo 'Assembling CP/M MQTT: $<'
 	@mkdir -p "$(dir $@)"
 	@rm -f "$(MQTT_RAW)"
-	$(Z80ASM) -o$(MQTT_RAW) "$<"
+	@tmp=$$(mktemp ./mqtt-build-XXXXXX.asm) || exit 1; \
+	  trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
+	  cat "$(MQTT_SRC)" "$(MQTT_DNS)" > "$$tmp" && \
+	  $(Z80ASM) -o$(MQTT_RAW) "$$tmp"
 	@test -f "$(MQTT_RAW)" || { echo 'Error: Z80asm did not create $(MQTT_RAW)' >&2; exit 1; }
 	@test "$$(head -c 3 "$(MQTT_RAW)" | od -An -tx1 | tr -d ' \n')" = ff0001 || { echo 'Error: unexpected MQTT binary header (expected FF 00 01)' >&2; exit 1; }
 	@tail -c +4 "$(MQTT_RAW)" > "$@.tmp" && test -s "$@.tmp" && mv -f "$@.tmp" "$@"

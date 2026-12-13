@@ -291,9 +291,24 @@ These are separate CP/M `.COM` utilities (typically available on drive `B:` in t
 | `BROWSE` | Small, text-mode HTTP browser with a pager, links and basic redirect handling. |
 | `NETSTAT` | Display W5100 socket state, ownership and resident listener information. |
 | `DHCP` | One-shot DHCPv4 client. Run manually to discover an address, gateway, subnet mask and DNS. |
+| `NETCAT` | Stream data over network as client or server.  |
+| `NETPRINT` | HP Jetdirect network printing. |
+| `NETIPP` | Internet Printer Protocol (IPP) network printing. |
+| `MQTT` | Mosquitto compatible MQTT client for home automation. |
 | `NETCCP [port]` | Start a kernel-resident Telnet listener; see the next section. |
 
 **HTTP clients are plain HTTP, not HTTPS browsers**; they have the constraints of lightweight retro-computing tools and limited RAM. Likewise, FTP and Telnet traffic is unencrypted. Use services you trust.
+
+### Other handy programs
+
+These are separate CP/M `.COM` utilities (typically available on drive `B:` in the bundled image), not built-in CCP commands:
+
+| Program | Purpose / notes |
+| --- | --- |
+| `VI` | Simple vi-style text editor. |
+| `MARKDOWN` | Simple implementation of Markdown to Postscript filter. |
+
+`VI`, `MARKDOWN` and either `NETPRINT` or `NETIPP` give you all the tools to write, format and print documents.
 
 ### DHCP
 
