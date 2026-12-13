@@ -42,6 +42,10 @@ MQTT_SRC    ?= mqtt.asm
 MQTT_DNS    ?= dnslib.asm
 MQTT_RAW    := mqtt.bin
 CPM_MQTT    := cpm-apps/Utils/MQTT.COM
+HOME_SRC    ?= home.asm
+HOME_DNS    ?= dnslib.asm
+HOME_RAW    := home.bin
+CPM_HOME    := cpm-apps/Utils/HOME.COM
 NETPRINT_SRC ?= netprint.asm
 NETPRINT_RAW ?= netprint.bin
 CPM_NETPRINT := cpm-apps/Utils/NETPRINT.COM
@@ -82,7 +86,7 @@ MAME_DEBUG_FLAGS ?= -debug -w
 MAME_EXTRA       ?=
 
 .DEFAULT_GOAL := all
-.PHONY: all z80 6502 ccp telnet netccp netstat ping ipconfig wget browse ftp mqtt nslookup sloptris vi disk run debug mame clean help
+.PHONY: all z80 6502 ccp telnet netccp netstat ping ipconfig wget browse ftp mqtt home nslookup sloptris vi disk run debug mame clean help
 
 # `make` assembles both CPUs and CCP, then updates the disk; it does not start MAME.
 all: disk
@@ -100,6 +104,7 @@ browse: $(CPM_BROWSE)
 ftp: $(CPM_FTP)
 netcat: $(CPM_NETCAT)
 mqtt: $(CPM_MQTT)
+home: $(CPM_HOME)
 netprint: $(CPM_NETPRINT)
 netipp: $(CPM_NETIPP)
 markdown: $(CPM_MARKDOWN)
@@ -253,6 +258,20 @@ $(CPM_MQTT): $(MQTT_SRC) $(MQTT_DNS)
 	@tail -c +4 "$(MQTT_RAW)" > "$@.tmp" && test -s "$@.tmp" && mv -f "$@.tmp" "$@"
 	@rm -f "$(MQTT_RAW)"
 
+# HOME lives with the CP/M utilities on drive B.
+$(CPM_HOME): $(HOME_SRC) $(HOME_DNS)
+	@echo 'Assembling CP/M HOME: $<'
+	@mkdir -p "$(dir $@)"
+	@rm -f "$(HOME_RAW)"
+	@tmp=$$(mktemp ./home-build-XXXXXX.asm) || exit 1; \
+	  trap 'rm -f "$$tmp"' EXIT HUP INT TERM; \
+	  cat "$(HOME_SRC)" "$(HOME_DNS)" > "$$tmp" && \
+	  $(Z80ASM) -o$(HOME_RAW) "$$tmp"
+	@test -f "$(HOME_RAW)" || { echo 'Error: Z80asm did not create $(HOME_RAW)' >&2; exit 1; }
+	@test "$$(head -c 3 "$(HOME_RAW)" | od -An -tx1 | tr -d ' \n')" = ff0001 || { echo 'Error: unexpected HOME binary header (expected FF 00 01)' >&2; exit 1; }
+	@tail -c +4 "$(HOME_RAW)" > "$@.tmp" && test -s "$@.tmp" && mv -f "$@.tmp" "$@"
+	@rm -f "$(HOME_RAW)"
+
 $(CPM_NETPRINT): $(NETPRINT_SRC)
 	@echo 'Assembling NETPRINT.COM: $<'
 	@mkdir -p "$(dir $@)"
@@ -316,7 +335,7 @@ CPM_APP_DIRS := $(addprefix cpm-apps/,CPM-2.2 Utils TP3 WS3 Supercalc AztecC dBa
 CPM_FILES := $(shell find $(CPM_APP_DIRS) -type f ! -name '*.raw' ! -name '*.tmp' 2>/dev/null)
 PRODOS_FILES := $(wildcard prodos.242/PRODOS* prodos.242/BASIC*)
 DISK_INPUTS := $(PRODOS65) $(PRODOS80) $(CPM_CCP) $(CPM_TELNET) $(CPM_NETCCP) $(CPM_NETSTAT) $(CPM_PING) $(CPM_IPCONFIG) \
-               $(CPM_WGET) $(CPM_BROWSE) $(CPM_FTP) $(CPM_MQTT) $(CPM_NSLOOKUP) $(CPM_SLOPTRIS) $(CPM_VI) $(CFGFILE) \
+               $(CPM_WGET) $(CPM_BROWSE) $(CPM_FTP) $(CPM_MQTT) $(CPM_HOME) $(CPM_NSLOOKUP) $(CPM_SLOPTRIS) $(CPM_VI) $(CFGFILE) \
                $(PRODOS_FILES) $(CPM_APP_DIRS) $(CPM_FILES) Makefile
 
 # Build a complete NEW image next to the destination. Cadius requires the .po
@@ -359,11 +378,11 @@ mame: debug
 
 # Never delete the source files, ProDOS image, or hard-disk images.
 clean:
-	rm -f "$(PRODOS65)" "$(PRODOS80)" "$(RAW65)" "$(RAW80)" "$(CPM_CCP)" "$(CCP_RAW)" "$(CPM_TELNET)" "$(TELNET_RAW)" "$(CPM_NETCCP)" "$(NETCCP_RAW)" "$(CPM_NETSTAT)" "$(NETSTAT_RAW)" "$(CPM_NETSTAT).tmp" "$(CPM_PING)" "$(PING_RAW)" "$(CPM_IPCONFIG)" "$(IPCONFIG_RAW)" "$(CPM_WGET)" "$(WGET_RAW)" "$(CPM_BROWSE)" "$(BROWSE_RAW)" "$(CPM_FTP)" "$(FTP_RAW)" "$(CPM_NSLOOKUP)" "$(NSLOOKUP_RAW)" "$(CPM_SLOPTRIS)" "$(SLOPTRIS_RAW)" "$(CPM_VI)" "$(VI_RAW)" "$(CPM_SLOPTRIS).tmp" "$(CPM_MQTT)" "$(MQTT_RAW)" "$(CPM_MQTT).tmp" _FileInformation.txt
+	rm -f "$(PRODOS65)" "$(PRODOS80)" "$(RAW65)" "$(RAW80)" "$(CPM_CCP)" "$(CCP_RAW)" "$(CPM_TELNET)" "$(TELNET_RAW)" "$(CPM_NETCCP)" "$(NETCCP_RAW)" "$(CPM_NETSTAT)" "$(NETSTAT_RAW)" "$(CPM_NETSTAT).tmp" "$(CPM_PING)" "$(PING_RAW)" "$(CPM_IPCONFIG)" "$(IPCONFIG_RAW)" "$(CPM_WGET)" "$(WGET_RAW)" "$(CPM_BROWSE)" "$(BROWSE_RAW)" "$(CPM_FTP)" "$(FTP_RAW)" "$(CPM_NSLOOKUP)" "$(NSLOOKUP_RAW)" "$(CPM_SLOPTRIS)" "$(SLOPTRIS_RAW)" "$(CPM_VI)" "$(VI_RAW)" "$(CPM_SLOPTRIS).tmp" "$(CPM_MQTT)" "$(MQTT_RAW)" "$(CPM_MQTT).tmp" "$(CPM_HOME)" "$(HOME_RAW)" "$(CPM_HOME).tmp" _FileInformation.txt
 
 help:
 	@printf '%s\n' \
-	  'make          Assemble both CPUs + CCP + TELNET + NETCCP + NETSTAT + WGET + BROWSE + FTP + MQTT + NSLOOKUP + PING + IPCONFIG + SLOPTRIS; update zapple2.po if changed' \
+	  'make          Assemble both CPUs + CCP + TELNET + NETCCP + NETSTAT + WGET + BROWSE + FTP + MQTT + HOME + NSLOOKUP + PING + IPCONFIG + SLOPTRIS; update zapple2.po if changed' \
 	  'make z80      Assemble softcard80.asm only' \
 	  'make 6502     Assemble softcard65.asm only' \
 	  'make ccp      Assemble CCP.asm to cpm-apps/CPM-2.2/CCP.COM' \
@@ -376,6 +395,7 @@ help:
 	  'make wget     Assemble wget.asm to cpm-apps/Utils/WGET.COM' \
 	  'make ftp      Assemble ftp.asm to cpm-apps/Utils/FTP.COM' \
 	  'make mqtt     Assemble mqtt.asm to cpm-apps/Utils/MQTT.COM' \
+	  'make home     Assemble home.asm to cpm-apps/Utils/HOME.COM' \
 	  'make nslookup Assemble NSLOOKUP.asm to cpm-apps/Utils/NSLOOKUP.COM' \
 	  'make sloptris Assemble SLOPTRIS.ASM to cpm-apps/Games/SLOPTRIS.COM' \
 	  'make vi       Assemble vi.asm to cpm-apps/Utils/VI.COM' \
@@ -383,4 +403,4 @@ help:
 	  'make run      Update image, then launch MAME without debugger' \
 	  'make debug    Update image, then launch MAME with -debug -w' \
 	  'make mame     Alias for make debug (original script behavior)' \
-	  'make clean    Remove generated binaries (including CCP/TELNET/NETCCP/NETSTAT/WGET/BROWSE/FTP/MQTT/NSLOOKUP/PING/IPCONFIG/SLOPTRIS.COM); preserve disk images'
+	  'make clean    Remove generated binaries (including CCP/TELNET/NETCCP/NETSTAT/WGET/BROWSE/FTP/MQTT/HOME/NSLOOKUP/PING/IPCONFIG/SLOPTRIS.COM); preserve disk images'
