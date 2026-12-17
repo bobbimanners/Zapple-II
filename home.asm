@@ -1,8 +1,10 @@
-; HOME.COM 0.5 - Zapple-II / CP/M 2.2, Soroc 80x24
+; HOME.COM 0.6 - Zapple-II / CP/M 2.2, Soroc/VT100/ANSI 80x24
 ; MQTT 3.1.1, QoS 0, clean session, plain TCP, keepalive disabled.
 ; Build by concatenating this file and dnslib.asm (no END directive).
 ; HOME.CFG: four ASCII lines: hostname, port, username, password.
-; Optional following lines: include substring / exclude substring.
+; Optional following lines: terminal soroc|vt100|ansi (default soroc).
+; Also: include substring / exclude substring.
+; ANSI adds colour; VT100 is monochrome. NETCCP needs no special transport.
 ; Include rules OR-match domain/entity keys; exclusions override includes.
 ; Case-insensitive; excludes also test the incoming friendly_name.
 ; With no include rules all keys qualify. Rules do not grant control rights.
@@ -22,6 +24,7 @@ TABSIZ  EQU 29568     ; 154 * 192
 NROWS   EQU 18
 MAXRULE EQU 24        ; combined include/exclude rules, 64 bytes each
 DENMAX  EQU 2048      ; packed keys rejected by friendly name only
+ESCWAIT EQU 128       ; empty console polls, not wall-clock milliseconds
         ORG 0100H
 START   LD SP,STKTOP
         XOR A
@@ -39,6 +42,9 @@ START   LD SP,STKTOP
         LD (HIDMOD),A
         LD (FULLFLG),A
         LD (PENDKEY),A
+        LD (TERMTYP),A
+        LD (ESSTATE),A
+        LD (ESTIME),A
         LD (BURST),A
         LD (NRULE),A
         LD (NINC),A
@@ -747,7 +753,7 @@ REDRAW  CALL BUILDV
         LD B,0
         LD C,0
         CALL ATPOS
-        CALL INVON
+        CALL HEADON
         LD DE,TITLE
         CALL PRINT
         LD A,(ONLYCTL)
@@ -766,13 +772,14 @@ HVTXT   CALL PRINT
         LD B,1
         LD C,0
         CALL ATPOS
-        CALL INVON
+        CALL HEADON
         LD DE,COLS
         CALL PRINT
         CALL INVOFF
         LD B,22
         LD C,0
         CALL ATPOS
+        CALL HELPON
         LD DE,HELP1
         CALL PRINT
         LD B,23
@@ -780,6 +787,9 @@ HVTXT   CALL PRINT
         CALL ATPOS
         LD DE,HELP2
         CALL PRINT
+        LD A,(TERMTYP)
+        CP 2
+        CALL Z,INVOFF
 DRAWBEG LD A,2
         LD (ROW),A
         LD A,(TOPROW)
@@ -1005,17 +1015,50 @@ ROWNEW  POP DE
         LD B,A
         LD C,0
         CALL ATPOS
-        LD A,(ROWBUF)
+        LD A,(ROW)
+        CP 21
+        JP NZ,ROWSEL
+        CALL HELPON           ; status line: yellow on blue in ANSI
+ROWSEL  LD A,(ROWBUF)
         CP '>'
         CALL Z,INVON
         LD DE,ROWBUF
         CALL PRINT
         JP INVOFF
-INVON   LD DE,INVST
+; Terminal output. All positions are zero-based at the call sites.
+; SOROC is unchanged. VT100 uses 7-bit CSI; ANSI adds 16-colour SGR.
+INVON   LD A,(TERMTYP)
+        OR A
+        LD DE,INVST
+        JP Z,PRINT
+        CP 1
+        LD DE,VTINV
+        JP Z,PRINT
+        LD DE,ANSEL
         JP PRINT
-INVOFF  LD DE,INVEN
+INVOFF  LD A,(TERMTYP)
+        OR A
+        LD DE,INVEN
+        JP Z,PRINT
+        CP 1
+        LD DE,VTNORM
+        JP Z,PRINT
+        LD DE,ANNORM
         JP PRINT
-ATPOS   PUSH BC
+HEADON  LD A,(TERMTYP)
+        CP 2
+        JP NZ,INVON
+        LD DE,ANHEAD
+        JP PRINT
+HELPON  LD A,(TERMTYP)
+        CP 2
+        RET NZ
+        LD DE,ANHELP
+        JP PRINT
+ATPOS   LD A,(TERMTYP)
+        OR A
+        JP NZ,VTAT
+        PUSH BC
         LD A,27
         CALL PUTC
         LD A,'='
@@ -1029,7 +1072,48 @@ ATPOS   PUSH BC
         LD A,C
         ADD A,32
         JP PUTC
-CLS     LD DE,CLRTXT
+; A single BDOS string call for ANSI CUP (up to 8 bytes).
+; Fixed buffer uses two decimal digits per coordinate (01..80).
+VTAT    LD HL,VTCUP+2
+        LD A,B
+        INC A
+        CALL DECPAIR
+        INC HL                ; skip semicolon
+        LD A,C
+        INC A
+        CALL DECPAIR
+        LD DE,VTCUP
+        JP PRINT
+; A=1..80, HL=destination. Preserve BC and advance HL by two.
+DECPAIR PUSH BC
+        LD B,'0'
+DCPLOOP CP 10
+        JP C,DCPEND
+        SUB 10
+        INC B
+        JP DCPLOOP
+DCPEND  LD (HL),B
+        INC HL
+        ADD A,'0'
+        LD (HL),A
+        INC HL
+        POP BC
+        RET
+CLS     LD A,(TERMTYP)
+        OR A
+        LD DE,CLRTXT
+        JP Z,PRINT
+        CP 1
+        LD DE,VTCLR
+        JP Z,PRINT
+        LD DE,ANCLR
+        JP PRINT
+; Reset to the caller's default palette before leaving the application.
+; No alternate screen or cursor-visibility extension required.
+TERMDONE LD A,(TERMTYP)
+        OR A
+        JP Z,CLS
+        LD DE,VTCLR
         JP PRINT
 SETMSG  LD (STATUS),HL
         LD A,1
@@ -1044,7 +1128,122 @@ GETKEY  LD A,(PENDKEY)
         LD (PENDKEY),A
         POP AF
         RET
-RAWKEY  LD E,0FFH
+RAWKEY  CALL KEYBYTE
+        LD B,A
+        LD A,(TERMTYP)
+        OR A
+        LD A,B
+        RET Z                 ; existing SOROC input is unchanged
+        CP 3
+        JP Z,ESRESET          ; Ctrl-C always aborts immediately
+        OR A
+        JP Z,ESIDLE
+        LD B,A
+        LD A,(ESSTATE)
+        OR A
+        JP Z,ESFIRST
+        LD A,ESCWAIT
+        LD (ESTIME),A
+        LD A,(ESSTATE)
+        CP 1
+        JP Z,ESPREF
+        CP 2
+        JP Z,ESCSI
+        CP 3
+        JP Z,ESSS3
+        JP ESDRAIN
+ESFIRST LD A,B
+        CP 27
+        RET NZ
+        LD A,1
+        JP ESSTART
+ESPREF  LD A,B
+        CP '['
+        LD A,2
+        JP Z,ESSTART
+        LD A,B
+        CP 'O'
+        LD A,3
+        JP Z,ESSTART
+        ; Ignore unsupported ESC/Alt sequences, not application commands.
+        XOR A
+        JP ESRESET
+ESSTART LD (ESSTATE),A
+        LD A,ESCWAIT
+        LD (ESTIME),A
+        XOR A
+        RET
+ESCSI   LD A,B
+        CP '['
+        LD A,6
+        JP Z,ESSTART
+        LD A,B
+        CP '5'
+        LD A,4
+        JP Z,ESSTART
+        LD A,B
+        CP '6'
+        LD A,5
+        JP Z,ESSTART
+        LD A,B
+        JP ESARROW
+ESSS3   LD A,B
+        JP ESARROW
+ESDRAIN LD A,B
+        CP '~'
+        JP NZ,ESOTHER
+        LD A,(ESSTATE)
+        CP 4
+        LD A,'u'
+        JP Z,ESRESET
+        LD A,(ESSTATE)
+        CP 5
+        LD A,'d'
+        JP Z,ESRESET
+        XOR A
+        JP ESRESET
+ESARROW CP 'A'
+        LD A,'k'
+        JP Z,ESRESET
+        LD A,B
+        CP 'B'
+        LD A,'j'
+        JP Z,ESRESET
+        LD A,B
+        CP 'C'
+        LD A,'+'
+        JP Z,ESRESET
+        LD A,B
+        CP 'D'
+        LD A,'-'
+        JP Z,ESRESET
+        LD A,B
+ESOTHER CP 40H                ; CSI final bytes 40h..7Eh
+        JP NC,ESIGNORE
+        LD A,6                ; discard parameters/intermediates to final
+        JP ESSTART
+ESIGNORE XOR A
+        JP ESRESET
+ESIDLE  LD A,(ESSTATE)
+        OR A
+        RET Z
+        LD HL,ESTIME
+        DEC (HL)
+        JP Z,ESTOUT
+        XOR A
+        RET
+ESTOUT  LD A,(ESSTATE)
+        CP 1
+        LD A,27               ; only a lone ESC can become abort/quit
+        JP Z,ESRESET
+        XOR A                 ; incomplete CSI/SS3 is discarded
+ESRESET PUSH AF
+        XOR A
+        LD (ESSTATE),A
+        LD (ESTIME),A
+        POP AF
+        RET
+KEYBYTE LD E,0FFH
         LD C,6
         CALL BDOS
         AND 7FH
@@ -1551,6 +1750,11 @@ LOADRULE LD A,(CFEOF)
         CP 3BH
         JP Z,LOADRULE
         PUSH HL
+        LD DE,TERMWORD
+        CALL PREFIX
+        JP Z,GETTERM
+        POP HL
+        PUSH HL
         LD DE,INCWORD
         CALL PREFIX
         JP Z,GETINC
@@ -1560,6 +1764,43 @@ LOADRULE LD A,(CFEOF)
         JP NZ,RULEERR
         LD A,2
         JP RULEARG
+GETTERM POP DE
+        CALL SKIPSP
+        PUSH HL
+TRMLOOP LD A,(HL)
+        OR A
+        JP Z,TRMCMP
+        CP ' '
+        JP Z,TRMEND
+        CALL FOLDASC
+        LD (HL),A
+        INC HL
+        JP TRMLOOP
+TRMEND  LD (HL),0
+        INC HL
+        CALL SKIPSP
+        LD A,(HL)
+        OR A
+        JP NZ,TERMERR
+TRMCMP  POP HL
+        PUSH HL
+        LD DE,TSOROC
+        CALL STREQ
+        POP HL
+        LD A,0
+        JP Z,TERMSET
+        PUSH HL
+        LD DE,TVT100
+        CALL STREQ
+        POP HL
+        LD A,1
+        JP Z,TERMSET
+        LD DE,TANSI
+        CALL STREQ
+        JP NZ,TERMERR
+        LD A,2
+TERMSET LD (TERMTYP),A
+        JP LOADRULE
 GETINC  POP DE
         LD A,1
 RULEARG LD (RULETYP),A
@@ -2042,6 +2283,8 @@ CFGERR  LD DE,CFGMSG
         JP ERROR
 RULEERR LD DE,RULEMSG
         JP ERROR
+TERMERR LD DE,TERMMSG
+        JP ERROR
 DENERR  LD DE,DENMSG
         JP ERROR
 BADARG  JP CFGERR
@@ -2057,11 +2300,11 @@ NOSOCK  LD DE,SOCKMSG
         JP ERROR
 NETERR  LD DE,NETMSG
 ERROR   PUSH DE
-        CALL CLS
+        CALL TERMDONE
         POP DE
         CALL PRINT
         JP FINISH
-CLEAN   CALL CLS
+CLEAN   CALL TERMDONE
 FINISH  LD SP,STKTOP
         CALL WIPETX
         LD A,(HELD)
@@ -2491,6 +2734,14 @@ INCWORD DEFM 'include '
         DEFB 0
 EXCWORD DEFM 'exclude '
         DEFB 0
+TERMWORD DEFM 'terminal '
+        DEFB 0
+TSOROC  DEFM 'SOROC'
+        DEFB 0
+TVT100  DEFM 'VT100'
+        DEFB 0
+TANSI   DEFM 'ANSI'
+        DEFB 0
 CTPREFIX DEFM 'control/'
         DEFB 0
 ASTATE  DEFM 'state'
@@ -2574,11 +2825,27 @@ TMPNAME DEFM 'HOME    TMP'
 CLRTXT  DEFB 27,'*','$'
 INVST   DEFB 27,')','$'
 INVEN   DEFB 27,'(','$'
-BANNER  DEFM 'HOME 0.5 - Zapple-II'
+VTINV   DEFB 27,'[','7','m','$'
+VTNORM  DEFB 27,'[','0','m','$'
+VTCLR   DEFB 27,'[','0','m',27,'[','2','J',27,'[','H','$'
+VTCUP   DEFB 27,'[','0','1',3BH,'0','1','H','$'
+; Explicit SGR reset before every style avoids inherited attributes.
+ANNORM  DEFB 27,'['
+        DEFB '0',3BH,'1',3BH,'3','7',3BH,'4','4','m','$'
+ANSEL   DEFB 27,'['
+        DEFB '0',3BH,'3','0',3BH,'4','6','m','$'
+ANHEAD  DEFB 27,'['
+        DEFB '0',3BH,'1',3BH,'3','7',3BH,'4','6','m','$'
+ANHELP  DEFB 27,'['
+        DEFB '0',3BH,'1',3BH,'3','3',3BH,'4','4','m','$'
+ANCLR   DEFB 27,'['
+        DEFB '0',3BH,'1',3BH,'3','7',3BH,'4','4','m'
+        DEFB 27,'[','2','J',27,'[','H','$'
+BANNER  DEFM 'HOME 0.6 - Zapple-II'
         DEFB 13,10,'$'
 RESMSG  DEFM 'Resolving broker...'
         DEFB 13,10,'$'
-TITLE   DEFM ' HOME 0.5 | MQTT HOUSE MONITOR | $'
+TITLE   DEFM ' HOME 0.6 | MQTT HOUSE MONITOR | $'
 ALLTXT  DEFM 'ALL ENTITIES  | $'
 CTLTXT  DEFM 'CONTROLS ONLY | $'
 HNOTXT  DEFM 'HIDDEN OFF                    $'
@@ -2611,6 +2878,8 @@ FULLTXT DEFM '154 TOTAL LIMIT'
 CFGMSG  DEFM 'HOME.CFG invalid or missing. First four lines: host, port, user, password.'
         DEFB 13,10,'$'
 RULEMSG DEFM 'Bad HOME.CFG filter: include/exclude, 1-62 chars, max 24 rules.'
+        DEFB 13,10,'$'
+TERMMSG DEFM 'Bad HOME.CFG terminal: use soroc, vt100 or ansi.'
         DEFB 13,10,'$'
 DENMSG  DEFM 'Name exclusion cache full. Use narrower include or key excludes.'
         DEFB 13,10,'$'
@@ -2682,6 +2951,9 @@ ONLYCTL DEFB 0
 HIDMOD  DEFB 0
 FULLFLG DEFB 0
 PENDKEY DEFB 0
+TERMTYP DEFB 0          ; 0=SOROC, 1=VT100, 2=colour ANSI
+ESSTATE DEFB 0          ; 0=idle, 1=ESC, 2=CSI, 3=SS3, 4/5=page, 6=discard
+ESTIME  DEFB 0          ; countdown of consecutive empty polls
 BURST   DEFB 0
 DIRTY   DEFB 0
 HDRDIRT DEFB 0
